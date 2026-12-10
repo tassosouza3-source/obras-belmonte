@@ -1,0 +1,36 @@
+// Run with node scripts/test-bm-reports.cjs. Uses synthetic data only.
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const context=vm.createContext({console,setTimeout,Uint8Array,ArrayBuffer,Intl});
+const scripts=['vendor/pdf-lib.js','bm-model.js','bm-report.js','bm-pdf.js'];
+vm.runInContext(scripts.map(file=>fs.readFileSync('public/'+file,'utf8')).join('\n')+`
+const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const brl=value=>Number(value||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const services=[{id:'a',item:'1.1',base:'Tabela',code:'001',description:'Serviço <teste> & conferência',unit:'m³',unitPrice:12.5,quantity:10,openingQuantity:2,group:'Grupo A'},{id:'b',item:'2.1',base:'Tabela',code:'002',description:'Serviço sem medição',unit:'un',unitPrice:2,quantity:0,openingQuantity:0,group:'Grupo B'}];
+const previous={id:'prior',number:'01',month:'2026-11',startDate:'2026-11-01',endDate:'2026-11-30',lines:[{serviceId:'a',unit:'m³',unitPrice:12.5,contractQuantity:10,quantity:1}],value:12.5};
+const memory=[{description:'Volume',length:2,width:3,height:null,factor:1},{description:'Desconto',length:1,width:null,height:null,factor:-1}];
+const bm={id:'current',number:'02',month:'2026-12',startDate:'2026-12-01',endDate:'2026-12-31',lines:[{serviceId:'a',unit:'m³',unitPrice:12.5,contractQuantity:10,quantity:5,memory},{serviceId:'b',unit:'un',unitPrice:2,contractQuantity:0,quantity:0}],value:62.5};
+const work={name:'Obra de teste',contract:'001/2026',value:125,budget:{services,baselineMonth:'2026-10'},bms:[previous,bm],amendments:[]};
+BMModel.validateWork(work);
+globalThis.layout=BMReport.layouts(work,bm);globalThis.html=BMReport.html(work,bm);globalThis.memorySum=BMReport.sum(memory);globalThis.reportRows=BMModel.lineRows(work,bm);
+const third={...bm,id:'third',number:'03',month:'2027-01',startDate:'2027-01-01',endDate:'2027-01-31',lines:bm.lines.map(l=>({...l,quantity:0,memory:[]})),value:0};
+work.bms.push(third);
+globalThis.thirdLayout=BMReport.layouts(work,third);
+globalThis.thirdColumns=BMModel.measurementColumns(work,third);
+globalThis.pdfPromise=BMPdf.bytes(work,bm).then(buffer=>PDFLib.PDFDocument.load(buffer)).then(doc=>({pages:doc.getPageCount(),sizes:doc.getPages().map(page=>[page.getWidth(),page.getHeight()])}));
+`,context);
+assert.equal(context.memorySum,5);assert.equal(context.reportRows[0].previous,3);assert.equal(context.reportRows[0].accumulated,8);
+assert.equal(context.layout.sheets.length,2);assert.equal(context.layout.sheets[0].orientation,'landscape');assert.equal(context.layout.sheets[1].orientation,'portrait');
+assert(context.html.includes('class=\"negative-row\"'));assert(context.html.includes('color:#c00000!important'));assert(context.html.includes('Serviço &lt;teste&gt; &amp; conferência'));assert(!context.html.includes('NaN'));
+const entry=context.layout.details[0],budget=context.layout.sheets[0],memory=context.layout.sheets[1];
+assert.equal(budget.rows[entry.row-1].cells.find(c=>c.col===11).formula,"MIN('Memória de cálculo'!J"+entry.memoryTotal+",MAX(I"+entry.row+"-V"+entry.row+",0))");
+assert.equal(memory.rows[entry.memoryTotal-1].cells.find(c=>c.col===10).value,5);
+assert.equal(budget.rows[context.layout.total-1].cells.find(c=>c.col===12).value,62.5);
+assert.equal(context.thirdColumns.map(c=>c.number).join(','),'01,02,03');
+const third=context.thirdLayout,thirdRow=third.sheets[0].rows[third.details[0].row-1];
+assert.equal(thirdRow.cells.find(c=>c.col===23).value,1);
+assert.equal(thirdRow.cells.find(c=>c.col===24).value,5);
+assert.equal(thirdRow.cells.find(c=>c.col===25).value,0);
+assert.equal(thirdRow.cells.find(c=>c.col===19).value,8);
+assert.equal(thirdRow.cells.find(c=>c.col===25).formula,"'Memória de cálculo'!J"+third.details[0].memoryTotal);
+assert(third.sheets[0].rows[11].cells.some(c=>c.value==='BM 03 (qtd.)'));
+context.pdfPromise.then(pdf=>{assert(pdf.pages>=2);assert(pdf.sizes[0][0]>pdf.sizes[0][1]);assert(pdf.sizes.at(-1)[0]<pdf.sizes.at(-1)[1]);console.log('BM reports passed: both sheets, live links, opening balance, zero quantities, deductions, escaping and complete PDF.');}).catch(e=>{console.error(e);process.exitCode=1});

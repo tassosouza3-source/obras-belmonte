@@ -1,0 +1,11 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict'),crypto=require('crypto');const ctx=vm.createContext({structuredClone,crypto:crypto.webcrypto,Date});vm.runInContext(fs.readFileSync('public/bm-model.js','utf8')+'globalThis.model=BMModel',ctx);const M=ctx.model;
+const s={id:'a',item:'1.1',base:'SINAPI',code:'1',description:'Serviço',unit:'m',unitPrice:10,quantity:10,openingQuantity:0};
+const work={budget:{services:[s],baselineMonth:''},bms:[{id:'01',number:'01',month:'2026-10',startDate:'2026-10-01',endDate:'2026-10-31',lines:[{serviceId:'a',unit:'m',unitPrice:10,contractQuantity:10,quantity:8}],value:80,docs:{documento:{name:'teste',data:'file'}},waived:[]},{id:'02',number:'02',month:'2026-11',startDate:'2026-11-01',endDate:'2026-11-30',allocationVersion:2,lines:[{serviceId:'a',unit:'m',unitPrice:10,contractQuantity:10,quantity:5}],value:20,docs:{},waived:[]}],photos:[{id:'foto',caption:'Antes',data:'original'}],value:1000};
+M.validateWork(work);let summary=M.excessSummary(work);assert.equal(summary.amount,30);assert.equal(summary.percentage,30);
+assert.equal(M.excessSummary({...work,value:0,budget:{...work.budget,services:[{...s,unitPrice:0}]}}).percentage,null);
+assert.equal(M.excessSummary(work,work.bms[0]).amount,0);
+const original=structuredClone(work),photos=JSON.stringify(work.photos),docs=JSON.stringify(work.bms.map(b=>b.docs));M.removeBudget(work);M.validateWork(work);
+assert.equal(work.budget,undefined);assert.equal(work.bms.length,2);assert.equal(work.bms[0].value,80);assert.equal(work.bms[1].value,20);assert.equal(JSON.stringify(work.photos),photos);assert.equal(JSON.stringify(work.bms.map(b=>b.docs)),docs);assert(!work.bms.some(M.hasLines));assert.equal(work.budgetArchives.length,1);
+M.restoreBudget(work);M.validateWork(work);assert.equal(work.bms[1].lines[0].quantity,5);assert.equal(work.bms[1].value,20);assert.equal(work.budget.services[0].id,'a');assert.equal(work.budgetArchives.length,0);
+M.removeBudget(work);work.budget={services:[{...s,id:'new',openingQuantity:0}],baselineMonth:'2026-11'};M.validateWork(work);assert.equal(M.excessSummary(work,work.bms[0]).amount,0);assert.throws(()=>M.restoreBudget(work),/Retire/);
+console.log('Exclusão/restauração preserva BMs, documentos e fotos. Percentual acumulado correto, sem duplicar BMs nem dividir por zero.');
